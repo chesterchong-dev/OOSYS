@@ -1,0 +1,29 @@
+{
+  "name": "rentlink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rent collection by automatic card payment, for property owners, tenants and company staff",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "staff": "node src/cli.ts",
+    "typecheck": "tsc",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:screens": "node test/screens.ts"
+  },
+  "dependencies": {
+    "nodemailer": "^11.4.1",
+    "pdfkit": "^0.21.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}
