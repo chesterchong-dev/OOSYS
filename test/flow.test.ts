@@ -202,3 +202,30 @@ test('safety of forms, sign in and text from people', async () => {
   assert.equal((await x.go(link)).status, 404);
   assert.equal((await x.go('/login', { email: 'o6@example.com', password: 'another password' })).to, '/home');
 });
+
+test('the rent goes to the owner: no case without an account, and charges wait while it is stopped', async () => {
+  const { setPretendAccount } = await import('../src/gateway/pretend.ts');
+  const fresh = await t.newOwner('o20@example.com');
+  assert.match((await fresh.go('/home')).text, /choose where your rent goes/);
+  assert.equal((await fresh.go('/cases/new')).to, '/payout');
+  assert.equal((await fresh.go('/cases/new', { property: 'x' })).to, '/payout');
+  await fresh.go('/payout', {});
+  assert.equal((await fresh.go('/payout/done')).to, '/payout', 'not finished');
+
+  const owner = await t.owner('o21@example.com'), k = await t.newCase(owner, { tenant_email: 't21@example.com', period: 'week' }), tenant = await t.join(k.link);
+  const me = async () => (await t.one("SELECT * FROM users WHERE email = 'o21@example.com'"))!;
+  await t.addCard(tenant, k.link, 'ok');
+  assert.equal((await t.one('SELECT account FROM cards c JOIN cases k ON k.card_id = c.id WHERE k.id = $1', [k.id]))!.account, (await me()).payout_account);
+  await setPretendAccount((await me()).payout_account, false);
+  await nextDay(8);
+  const p = (await t.payments(k.id))[1];
+  assert.deepEqual([p.status, p.tries], ['scheduled', 0], 'the tenant is not blamed');
+  assert.equal((await me()).payout_ready, false);
+  assert.equal((await notices('o21@example.com', 'Your account can not take payments')).length, 1);
+  assert.equal((await notices('t21@example.com', 'Payment failed')).length, 0);
+  assert.match((await tenant.go(`/cases/${k.id}`)).text, /You do not need to do anything/);
+  await setPretendAccount((await me()).payout_account, true);
+  await t.pool.query("UPDATE users SET payout_checked_at = now() - interval '2 hours'");
+  await billing.checkPayouts(); await billing.work(true);
+  assert.equal((await t.payments(k.id))[1].status, 'paid');
+});

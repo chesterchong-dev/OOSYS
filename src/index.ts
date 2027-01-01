@@ -1,5 +1,5 @@
 import { server } from './app.ts';
-import { work } from './billing.ts';
+import { checkPayouts, work } from './billing.ts';
 import { finishOpenVisits } from './cases.ts';
 import { config, noRealMoney } from './config.ts';
 import { migrate, pool } from './db.ts';
@@ -13,7 +13,7 @@ const web = server().listen(config.port, () => console.log(`${config.appName}: $
 
 let busy: Promise<void> | null = null, stopping = false;
 async function round() {
-  for (const job of [finishOpenVisits, work, sendEmails] as (() => Promise<void>)[]) {
+  for (const job of [checkPayouts, finishOpenVisits, work, sendEmails] as (() => Promise<void>)[]) {
     if (stopping) return;
     await job().catch((e: Error) => console.error(`${job.name}:`, e));
   }

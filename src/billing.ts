@@ -47,7 +47,7 @@ export function dueAtStart(c: Row): string[] {
   return days;
 }
 
-const info = `SELECT p.*, c.number, c.property, c.pay_for, c.owner_id, c.tenant_id, c.tenant_name, c.card_id, c.status AS case_status, o.name AS owner_name
+const info = `SELECT p.*, c.number, c.property, c.pay_for, c.owner_id, c.tenant_id, c.tenant_name, c.card_id, c.status AS case_status, o.name AS owner_name, o.payout_account
   FROM payments p JOIN cases c ON c.id = p.case_id JOIN users o ON o.id = c.owner_id`;
 
 async function failed(db: Db, p: Row, reason: string, manual: boolean) {
@@ -81,12 +81,44 @@ async function paid(db: Db, p: Row, method: string, ref: string) {
   await planPayments(db, p.case_id);
 }
 
+/** Saves if the owner can take payments. All charges wait while they can not. */
+export async function payoutChanged(db: Db, ownerId: string, ready: boolean) {
+  const before = (await one('SELECT payout_ready FROM users WHERE id = $1 FOR UPDATE', [ownerId], db))!;
+  await db.query('UPDATE users SET payout_ready = $2, payout_checked_at = now() WHERE id = $1', [ownerId, ready]);
+  if (before.payout_ready === ready) return;
+  for (const c of await all("SELECT id, number, property FROM cases WHERE owner_id = $1 AND status = 'active'", [ownerId], db)) {
+    await history(db, c.id, 'System', ready ? 'The owner can take payments again.' : 'The account of the owner can not take payments. All payments wait.');
+    if (ready) continue;
+    await notify(db, ownerId, c.id, 'bad', 'Your account can not take payments', `The payments for ${c.property} wait until you complete your details under "Receive money".`);
+    await notifyStaff(db, c.id, 'bad', 'An owner can not take payments', `The payments of ${caseNo(c.number)}, ${c.property}, wait until the owner completes their details.`);
+  }
+}
+export async function checkPayout(owner: Row) {
+  if (!owner.payout_account || owner.payout_gateway !== gateway.name) return false;
+  const ready = await gateway.accountReady(owner.payout_account);
+  await transaction((db) => payoutChanged(db, owner.id, ready));
+  return ready;
+}
+/** Owners with running cases, each hour: the payment company may have stopped or opened an account. */
+export async function checkPayouts() {
+  for (const o of await all(`SELECT * FROM users u WHERE payout_account IS NOT NULL AND payout_gateway = $1 AND payout_checked_at < now() - interval '1 hour'
+    AND EXISTS (SELECT 1 FROM cases WHERE owner_id = u.id AND status = 'active') ORDER BY payout_checked_at LIMIT 50`, [gateway.name])) {
+    await checkPayout(o).catch((e: Error) => console.error('owner account:', e.message));
+  }
+}
+
 /** Saves the result of an attempt. Harmless if it was already saved. */
 async function settle(attemptId: string, answer: Answer) {
   await transaction(async (db) => {
     const a = await one('SELECT a.*, k.label FROM attempts a JOIN cards k ON k.id = a.card_id WHERE a.id = $1 FOR UPDATE OF a', [attemptId], db);
     if (!a || !['started', 'check'].includes(a.status)) return;
     const p = (await one(`${info} WHERE p.id = $1 FOR UPDATE OF p`, [a.payment_id], db))!;
+    if (answer.result === 'held') {
+      await db.query("UPDATE attempts SET status = 'failed', error = 'The account of the owner can not take payments.', finished_at = now() WHERE id = $1", [a.id]);
+      await db.query("UPDATE payments SET status = CASE WHEN tries = 0 THEN 'scheduled' ELSE 'failed' END WHERE id = $1", [p.id]);
+      await payoutChanged(db, p.owner_id, false);
+      return;
+    }
     if (answer.result === 'unknown') {
       // The key is remembered for 24 hours by the payment company. After that, asking again could charge twice.
       const old = !answer.ref && Date.now() - a.started_at.getTime() > 23 * 3_600_000;
@@ -105,13 +137,13 @@ async function settle(attemptId: string, answer: Answer) {
 }
 
 async function ask(attemptId: string) {
-  const a = (await one(`SELECT a.id, a.ref, a.status, a.started_at, k.customer_ref, k.method_ref, p.id AS payment_id, p.amount, p.tries, p.due_on, c.number, c.pay_for, c.property
+  const a = (await one(`SELECT a.id, a.ref, a.status, a.started_at, k.account, k.customer_ref, k.method_ref, p.id AS payment_id, p.amount, p.tries, p.due_on, c.number, c.pay_for, c.property
     FROM attempts a JOIN cards k ON k.id = a.card_id JOIN payments p ON p.id = a.payment_id JOIN cases c ON c.id = p.case_id WHERE a.id = $1`, [attemptId]))!;
   if (a.status !== 'started') return;
   // After a long stop of the system the key may be forgotten: do not ask, let a person look.
   if (!a.ref && Date.now() - a.started_at.getTime() > 23 * 3_600_000) return settle(a.id, { result: 'unknown', reason: 'The system was stopped while it waited for an answer.' });
   const answer: Answer = await gateway.charge({
-    key: a.id, ref: a.ref, amount: a.amount, customer: a.customer_ref, method: a.method_ref, paymentId: a.payment_id, tries: a.tries,
+    account: a.account, key: a.id, ref: a.ref, amount: a.amount, customer: a.customer_ref, method: a.method_ref, paymentId: a.payment_id, tries: a.tries,
     text: `${caseNo(a.number)} ${a.pay_for}, ${a.property}, due ${a.due_on}`.slice(0, 500),
   }).catch((e: Error) => ({ result: 'unknown', reason: e.message, ref: a.ref ?? undefined }));
   await settle(a.id, answer);
@@ -121,9 +153,9 @@ async function ask(attemptId: string) {
 async function start(where: string, values: unknown[], manual: boolean) {
   const todo = await transaction(async (db) => {
     const p = await one(`${info} JOIN users t ON t.id = c.tenant_id WHERE p.status IN ('scheduled', 'failed') AND c.status = 'active'
-      AND o.suspended_at IS NULL AND t.suspended_at IS NULL AND ${where} ORDER BY p.due_on, p.id LIMIT 1 FOR UPDATE OF p, c SKIP LOCKED`, values, db);
+      AND o.suspended_at IS NULL AND t.suspended_at IS NULL AND o.payout_ready AND o.payout_gateway = '${gateway.name}' AND ${where} ORDER BY p.due_on, p.id LIMIT 1 FOR UPDATE OF p, c SKIP LOCKED`, values, db);
     if (!p) return null;
-    const card = p.card_id && await one('SELECT id FROM cards WHERE id = $1 AND gateway = $2', [p.card_id, gateway.name], db);
+    const card = p.card_id && await one('SELECT id FROM cards WHERE id = $1 AND gateway = $2 AND account = $3', [p.card_id, gateway.name, p.payout_account], db);
     if (!card) { await failed(db, p, NO_CARD, manual); return { payment: p.id as string, attempt: null }; }
     await db.query("UPDATE payments SET status = 'charging' WHERE id = $1", [p.id]);
     const a = await one('INSERT INTO attempts (payment_id, card_id, manual) VALUES ($1, $2, $3) RETURNING id', [p.id, card.id, manual], db);

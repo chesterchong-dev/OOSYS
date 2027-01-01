@@ -19,7 +19,7 @@ ${p.user && html`<nav aria-label="Main">${menu(p.user).map(([path, name]) => htm
 class Attr extends Html { constructor(v: string | false) { super(v || ''); } }
 const menu = (u: Row): [string, string][] => u.is_staff
   ? [['/staff', 'Overview'], ['/staff/cases', 'Cases'], ['/staff/payments', 'Payments'], ['/staff/people', 'People'], ['/staff/emails', 'Emails'], ...(pretend ? [['/staff/practice', 'Practice'] as [string, string]] : [])]
-  : [['/home', 'Home'], ...(u.is_owner ? [['/cases/new', 'New case'] as [string, string]] : [])];
+  : [['/home', 'Home'], ...(u.is_owner ? [['/cases/new', 'New case'], ['/payout', 'Receive money']] as [string, string][] : [])];
 
 /** Short messages after something was done: /cases/1?ok=saved */
 const DONE: Record<string, string> = {
@@ -27,7 +27,7 @@ const DONE: Record<string, string> = {
   uploaded: 'The file was added.', removed: 'The file was removed.', cancelled: 'The payment was cancelled.', ended: 'The case was ended. Nothing will be charged any more.',
   card: 'Your card was saved.', nocard: 'The card was removed.', setup: 'All done. Your automatic payment is set up.', paid: 'The payment was successful. Your receipt is below.',
   account: 'Saved.', password: 'Your new password works now. Please sign in.', staff: 'The staff account was made, and the link was sent by email.', suspended: 'The account was stopped. This person can not sign in, and their payments are on hold.',
-  restored: 'The account works again.', checked: 'The result was saved.', clock: 'Done. The payments and reminders of that day were handled.', owner: 'You can now make cases for your own properties.',
+  payout: 'You can now receive money. Your tenants pay straight to you.', restored: 'The account works again.', checked: 'The result was saved.', clock: 'Done. The payments and reminders of that day were handled.', owner: 'You can now make cases for your own properties.',
 };
 export async function page(p: Omit<Page, 'notices' | 'ok'> & { query?: URLSearchParams }) {
   const notices = p.user ? (await one('SELECT count(*) AS n FROM notices WHERE user_id = $1 AND read_at IS NULL', [p.user.id]))!.n : 0;

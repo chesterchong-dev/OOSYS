@@ -4,7 +4,7 @@ Rent and other regular payments, collected by themselves.
 
 | Who | What they do |
 |---|---|
-| **Owner** | Makes an account, makes a case (tenant, amount, how often, first day), adds the agreement, sends the link |
+| **Owner** | Makes an account, sets up where the rent goes, makes a case (tenant, amount, how often, first day), adds the agreement, sends the link |
 | **Tenant** | Opens the link, makes an account, agrees, adds a card. After that everything is automatic |
 | **Staff** | See all cases, payments, people and emails, and what needs attention |
 
@@ -32,7 +32,13 @@ It starts in **practice mode**: no real money moves, and you choose a practice c
 
 ## Real cards
 
-Put the Stripe key in `STRIPE_SECRET_KEY` in the file `.env` and run `./start.sh` again. Begin with a test key (`sk_test_...`). All money arrives in the Stripe account of that key: **the system does not pay owners out.** Refunds and disputes are handled in the Stripe dashboard and do not appear here yet.
+The rent goes **straight to the owner**. Every owner gets an own Stripe account, and the tenant pays into it. The money never passes through the company. Stripe takes its fee from the owner, and refunds and disputes belong to the owner too. They are handled in the owner's Stripe dashboard and do not appear here yet.
+
+1. Make a Stripe account for the company, and turn on **Connect** in it (this makes the company a platform).
+2. Ask Stripe if private owners without a registered business may join in Malaysia.
+3. Put the key in `STRIPE_SECRET_KEY` in the file `.env` and run `./start.sh` again. Begin with a test key (`sk_test_...`).
+
+An owner must finish the details at Stripe before making a case. If Stripe stops an account later, all payments of that owner wait, the tenant is not blamed, and the payments that were missed are charged when the account works again.
 
 Use a fresh, empty database for real use, not the one you practised with.
 

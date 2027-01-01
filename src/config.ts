@@ -4,7 +4,7 @@ if (key && !/^(sk|rk)_(test|live)_/.test(key)) throw new Error('STRIPE_SECRET_KE
 
 export const config = {
   appName: env.APP_NAME || 'RentLink',
-  /** Printed on receipts as the company that collects the money. */
+  /** Printed on receipts as the company that runs the service. The money goes to the owner. */
   companyName: env.COMPANY_NAME || env.APP_NAME || 'RentLink',
   port: Number(env.PORT || 4200),
   publicUrl: (env.PUBLIC_URL || `http://localhost:${env.PORT || 4200}`).replace(/\/+$/, ''),

@@ -1,11 +1,11 @@
 // Pages for signing in, making an account, and the link that the tenant gets.
 import { config, noRealMoney } from '../config.ts';
 import { checkPassword, forgot, hashPassword, linkUser, setPassword, startSession } from '../auth.ts';
-import { dueAtStart, caseNo } from '../billing.ts';
-import { caseFor, finishCard, startCard, terms } from '../cases.ts';
+import { dueAtStart, caseNo, checkPayout } from '../billing.ts';
+import { caseFor, finishCard, startCard, startPayout, terms } from '../cases.ts';
 import { all, one, pool, type Row } from '../db.ts';
 import { gateway } from '../gateway/index.ts';
-import { choosePretendCard, PRETEND_CARDS, type PretendCard } from '../gateway/pretend.ts';
+import { choosePretendCard, PRETEND_CARDS, setPretendAccount, type PretendCard } from '../gateway/pretend.ts';
 import { html } from '../html.ts';
 import { cookie, Form, Problem, route, signOut, type Ctx } from '../http.ts';
 import { money, now, PERIODS, showDay, type Period } from '../time.ts';
@@ -85,7 +85,7 @@ route('POST', '/password/:token', 'anyone', async (c) => {
 
 // ---------------- the link for the tenant ----------------
 async function invited(token: string) {
-  const c = await one('SELECT c.*, o.name AS owner_name FROM cases c JOIN users o ON o.id = c.owner_id WHERE c.link_token = $1 AND o.suspended_at IS NULL', [token]);
+  const c = await one(`SELECT c.*, o.name AS owner_name, o.payout_account, (o.payout_ready AND o.payout_gateway = '${gateway.name}') AS owner_ready FROM cases c JOIN users o ON o.id = c.owner_id WHERE c.link_token = $1 AND o.suspended_at IS NULL`, [token]);
   if (!c || ['ended', 'completed'].includes(c.status)) throw new Problem(404, 'This link no longer works. Please ask the owner for a new one.');
   return c;
 }
@@ -110,7 +110,7 @@ ${due.length > 0 && html`<p class="note wait"><b>${money(k.amount * due.length)}
   }
   return page({ title: 'Set up your payment', user: c.user, query: c.query, body: html`<div class="two even">${summary}${next}</div>` });
 }
-const consentText = (k: Row) => `I allow ${config.companyName} to charge my card automatically for ${k.owner_name}: ${terms(k)}. If a payment fails, it is tried again the next day, up to ${config.maxRetries} times. I can remove my card at any time.`;
+const consentText = (k: Row) => `I allow ${k.owner_name} to charge my card automatically through ${config.companyName}: ${terms(k)}. The money goes straight to ${k.owner_name}. If a payment fails, it is tried again the next day, up to ${config.maxRetries} times. I can remove my card at any time.`;
 
 const join = (k: Row, user: Row) => pool.query(`WITH t AS (UPDATE cases SET tenant_id = $2 WHERE id = $1 AND tenant_id IS NULL AND owner_id <> $2 AND tenant_email = $3 RETURNING 1)
   UPDATE users SET is_tenant = true WHERE id = $2 AND EXISTS (SELECT 1 FROM t)`, [k.id, user.id, user.email]);
@@ -136,6 +136,7 @@ route('POST', '/invite/:token/agree', 'member', async (c) => {
   if (k.status !== 'waiting' || c.user!.email !== k.tenant_email) return { to: `/invite/${k.link_token}` };
   if (c.form.raw('agree') !== 'yes') { c.form.fail('form', 'Please tick the box to agree.'); return invite(c, k, c.form); }
   await join(k, c.user!);
+  if (!k.owner_ready) { c.form.fail('form', 'The owner can not receive payments at the moment. Please try again later, or contact the owner.'); return invite(c, k, c.form); }
   const saved = await one("UPDATE cases SET consent = $3, consent_at = $4 WHERE id = $1 AND tenant_id = $2 AND status = 'waiting' AND link_token = $5 RETURNING id", [k.id, c.user!.id, consentText(k), now(), k.link_token]);
   if (!saved) throw new Problem(409, 'The owner has just changed this case. Please ask for the new link.');
   return { to: await startCard(k, c.user!) };
@@ -173,6 +174,38 @@ ${Object.entries(PRETEND_CARDS).map(([key, x], i) => html`<label class="check op
     await choosePretendCard(v.id, card);
     return { to: `/card-done/${v.id}` };
   });
+}
+
+// ---------------- the account of the owner ----------------
+route('GET', '/payout', 'member', async (c) => {
+  const u = c.user!;
+  if (!u.is_owner) throw new Problem(404, 'This page does not exist.');
+  const ready = u.payout_ready && u.payout_gateway === gateway.name, begun = u.payout_account && u.payout_gateway === gateway.name;
+  const real = gateway.name === 'stripe';
+  return page({
+    title: 'Receive money', user: u, here: '/payout', query: c.query, narrow: true, body: html`<section class="card"><div class="head"><h1>Receive money</h1><span class="badge ${ready ? 'good' : 'wait'}">${ready ? 'Ready' : begun ? 'Not complete' : 'Not set up'}</span></div>
+${ready ? html`<p>Your tenants pay straight into your own ${real ? 'Stripe' : 'practice'} account.</p>${real && html`<p>Stripe sends the money to your bank and takes its fee from you. To change your bank, sign in at Stripe.</p><p><a class="button" href="https://dashboard.stripe.com/" target="_blank" rel="noopener">Open Stripe</a></p>`}`
+    : html`<p>The rent goes straight to you, not through ${config.companyName}. ${real ? 'For that you need your own Stripe account. Stripe asks who you are and which bank account to use. We never see your bank details.' : 'In practice mode this takes one click.'}</p>${begun && html`<p class="note wait">${real ? 'Stripe still needs something, or is still checking your details. If you have finished, look again a little later.' : 'The practice account is not open yet.'}</p>`}
+<form method="post"><button class="button wide">${begun ? 'Continue' : 'Set up my account'}</button></form>${begun && html`<p class="links"><a href="/payout/done">Look again</a></p>`}`}</section>`,
+  });
+});
+route('POST', '/payout', 'member', async (c) => {
+  if (!c.user!.is_owner) throw new Problem(404, 'This page does not exist.');
+  return { to: await startPayout(c.user!) };
+});
+// The payment company sends the owner back here, finished or not.
+route('GET', '/payout/done', 'member', async (c) => {
+  if (!await checkPayout(c.user!)) return { to: '/payout' };
+  const any = await one('SELECT 1 FROM cases WHERE owner_id = $1', [c.user!.id]);
+  return { to: any ? '/payout?ok=payout' : '/cases/new?ok=payout' };
+});
+if (gateway.name === 'pretend') {
+  const mine = (c: Ctx) => { if (!c.user!.is_owner || !c.user!.payout_account) throw new Problem(404, 'This page does not exist.'); return c.user!.payout_account as string; };
+  route('GET', '/practice-account', 'member', async (c) => {
+    mine(c);
+    return page({ title: 'Practice account', user: c.user, narrow: true, body: html`<form class="card" method="post"><h1>Open a practice account</h1><p>With real payments, the owner fills in their own and bank details on the secure page of Stripe here. Do not enter real bank details in practice mode.</p><button class="button wide">Open my practice account</button></form>` });
+  });
+  route('POST', '/practice-account', 'member', async (c) => { await setPretendAccount(mine(c), true); return { to: '/payout/done' }; });
 }
 
 // ---------------- account and messages ----------------

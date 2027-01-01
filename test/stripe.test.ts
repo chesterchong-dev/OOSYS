@@ -5,14 +5,20 @@ import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import { boot } from './helpers.ts';
 
-type Mode = 'ok' | 'declined' | 'lost' | 'down' | 'processing' | 'gone';
+type Mode = 'ok' | 'declined' | 'lost' | 'down' | 'processing' | 'gone' | 'stopped';
 let mode: Mode = 'ok', charged = 0;
-const seen = new Map<string, { status: number; json: object }>(), asked: { path: string; key: string; body: URLSearchParams }[] = [];
+const seen = new Map<string, { status: number; json: object }>(), asked: { path: string; key: string; account: string; body: URLSearchParams }[] = [];
 const fake = http.createServer(async (req, res) => {
   let text = '';
   for await (const d of req) text += d;
   const path = req.url!, key = String(req.headers['idempotency-key'] ?? ''), send = (status: number, json: object) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
-  asked.push({ path, key, body: new URLSearchParams(text) });
+  asked.push({ path, key, account: String(req.headers['stripe-account'] ?? ''), body: new URLSearchParams(text) });
+  if (path === '/v1/accounts') return send(200, { id: 'acct_1' });
+  if (path === '/v1/account_links') return send(200, { url: 'https://connect.stripe.com/setup/x' });
+  if (path === '/v1/accounts/acct_1') return send(200, { charges_enabled: mode !== 'stopped' });
+  // Everything about the tenant must happen inside the account of the owner.
+  if (req.headers['stripe-account'] !== 'acct_1') return send(400, { error: { message: 'wrong account' } });
+  if (mode === 'stopped' && path === '/v1/payment_intents') return send(400, { error: { type: 'invalid_request_error', message: 'Your account cannot currently make live charges.' } });
   if (path === '/v1/customers') return send(200, { id: 'cus_1' });
   if (path === '/v1/checkout/sessions') return send(200, { id: 'cs_1', url: 'https://checkout.stripe.com/c/cs_1' });
   if (path.startsWith('/v1/checkout/sessions/cs_1')) return send(200, { status: 'complete', customer: 'cus_1', setup_intent: { status: 'succeeded', payment_method: { id: 'pm_1', card: { brand: 'visa', last4: '4242' } } } });
@@ -56,6 +62,25 @@ test('a payment is charged in sen, off session, with the attempt as key', async 
   assert.equal(p.status, 'paid');
   assert.deepEqual([r.key, r.body.get('amount'), r.body.get('currency'), r.body.get('off_session'), r.body.get('confirm'), r.body.get('payment_method')], [a.id, '150000', 'myr', 'true', 'true', 'pm_1']);
   assert.equal((await t.one('SELECT label FROM cards WHERE id = $1', [a.card_id]))!.label, 'Visa •••• 4242');
+});
+test('the money is charged in the account of the owner, and the platform takes nothing', async () => {
+  const r = asked.findLast((x) => x.path === '/v1/payment_intents')!, a = asked.find((x) => x.path === '/v1/accounts')!;
+  assert.equal(r.account, 'acct_1');
+  assert.ok(![...r.body.keys()].some((x) => /transfer|fee|on_behalf/.test(x)));
+  assert.deepEqual([a.body.get('country'), a.body.get('controller[fees][payer]'), a.body.get('controller[losses][payments]'), a.account], ['MY', 'account', 'stripe', '']);
+});
+test('the account of the owner is stopped: the payment waits, and is charged once it works again', async () => {
+  const { k, pay } = await setup('ok'), owner = k.c.owner_id;
+  await t.pool.query("UPDATE payments SET try_on = '2020-01-01' WHERE case_id = $1 AND seq = 1", [k.id]);
+  mode = 'stopped'; charged = 0;
+  await billing.work(true);
+  const second = async () => (await t.payments(k.id))[1];
+  assert.deepEqual([(await pay()).status, (await second()).status, (await second()).tries, charged], ['paid', 'scheduled', 0, 0]);
+  assert.equal((await t.one('SELECT payout_ready FROM users WHERE id = $1', [owner]))!.payout_ready, false);
+  mode = 'ok';
+  await t.pool.query("UPDATE users SET payout_checked_at = now() - interval '2 hours' WHERE id = $1", [owner]);
+  await billing.checkPayouts(); await billing.work(true);
+  assert.deepEqual([(await second()).status, charged], ['paid', 1]);
 });
 test('the bank says no: failed in plain words', async () => {
   const p = await (await setup('declined')).pay();

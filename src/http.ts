@@ -97,7 +97,7 @@ export const cookie = (value: string, maxAge: number) => `${COOKIE}=${value}; Pa
 export async function signOut(c: Ctx) { await endSession(c.token); c.setCookie.push(cookie('', 0)); }
 
 const HEADERS: Record<string, string> = {
-  'Content-Security-Policy': "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self' https://checkout.stripe.com; frame-ancestors 'none'; base-uri 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self' https://checkout.stripe.com https://connect.stripe.com; frame-ancestors 'none'; base-uri 'none'",
   'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
   ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };

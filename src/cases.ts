@@ -65,20 +65,32 @@ export async function endCase(id: string, who: Row) {
   });
 }
 
+/** Opens the page of the payment company where the owner fills in their own and bank details. */
+export async function startPayout(owner: Row) {
+  let account = owner.payout_gateway === gateway.name ? owner.payout_account as string | null : null;
+  if (!account) {
+    account = await gateway.openAccount(owner as never);
+    await pool.query('UPDATE users SET payout_gateway = $2, payout_account = $3, payout_ready = false, payout_checked_at = now() WHERE id = $1', [owner.id, gateway.name, account]);
+  }
+  return gateway.accountPage(account, `${config.publicUrl}/payout/done`);
+}
+
 /** Opens the card page of the payment company. */
 export async function startCard(c: Row, tenant: Row) {
   const visit = (await one("INSERT INTO card_visits (case_id, user_id, ref) VALUES ($1, $2, 'new') RETURNING id", [c.id, tenant.id]))!.id as string;
   const back = c.status === 'waiting' ? inviteUrl(c) : `${config.publicUrl}/cases/${c.id}`;
-  const s = await gateway.startCard({ visit, user: tenant as never, backUrl: `${config.publicUrl}/card-done/${visit}`, cancelUrl: back });
-  await pool.query('UPDATE card_visits SET ref = $2 WHERE id = $1', [visit, s.ref]);
-  if (s.customer) await pool.query('UPDATE users SET stripe_customer = $2 WHERE id = $1', [tenant.id, s.customer]);
+  const account = c.payout_account as string;
+  const known = await one('SELECT ref FROM customers WHERE user_id = $1 AND account = $2', [tenant.id, account]);
+  const s = await gateway.startCard({ account, visit, user: tenant as never, customer: known?.ref ?? null, backUrl: `${config.publicUrl}/card-done/${visit}`, cancelUrl: back });
+  await pool.query('UPDATE card_visits SET ref = $2, account = $3 WHERE id = $1', [visit, s.ref, account]);
+  if (s.customer) await pool.query('INSERT INTO customers VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [tenant.id, account, s.customer]);
   return s.url;
 }
 
 /** Saves the card when the tenant has finished. The first card starts the case, and payments that are already due are charged. */
 export async function finishCard(visitId: string) {
   const v = await one('SELECT * FROM card_visits WHERE id = $1 AND NOT done', [visitId]);
-  const card = v && await gateway.finishCard(v.ref);
+  const card = v && await gateway.finishCard(v.ref, v.account);
   if (!v || !card) return false;
   const started = await transaction(async (db) => {
     if (!await one('UPDATE card_visits SET done = true WHERE id = $1 AND NOT done RETURNING id', [v.id], db)) return null;
@@ -86,7 +98,7 @@ export async function finishCard(visitId: string) {
     if (!c) return null;
     await db.query('UPDATE card_visits SET done = true WHERE case_id = $1', [c.id]);   // an older open window must not replace this card
     const tenant = (await one('SELECT * FROM users WHERE id = $1', [v.user_id], db))!;
-    const k = await one('INSERT INTO cards (user_id, gateway, customer_ref, method_ref, label) VALUES ($1, $2, $3, $4, $5) RETURNING id', [v.user_id, gateway.name, card.customer, card.method, card.label], db);
+    const k = await one('INSERT INTO cards (user_id, gateway, customer_ref, method_ref, label, account) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id', [v.user_id, gateway.name, card.customer, card.method, card.label, v.account], db);
     await db.query("UPDATE cases SET card_id = $2, status = 'active' WHERE id = $1", [c.id, k!.id]);
     if (c.status === 'active') { await history(db, c.id, tenant.name, `Changed the card to ${card.label}.`); return false; }
     await history(db, c.id, tenant.name, `Agreed to the automatic payment and added ${card.label}.`);
@@ -115,7 +127,7 @@ export async function removeCard(c: Row, tenant: Row) {
 /** The case, if this person may see it, with their part in it. */
 export async function caseFor(user: Row, id: string): Promise<(Row & { role: 'owner' | 'tenant' | 'staff' }) | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
-  const c = await one(`SELECT c.*, o.name AS owner_name, o.email AS owner_email, o.phone AS owner_phone, k.label AS card FROM cases c JOIN users o ON o.id = c.owner_id
+  const c = await one(`SELECT c.*, o.name AS owner_name, o.email AS owner_email, o.phone AS owner_phone, o.payout_account, (o.payout_ready AND o.payout_gateway = '${gateway.name}') AS owner_ready, k.label AS card FROM cases c JOIN users o ON o.id = c.owner_id
     LEFT JOIN cards k ON k.id = c.card_id WHERE c.id = $1`, [id]);
   const role = !c ? null : c.owner_id === user.id ? 'owner' : c.tenant_id === user.id ? 'tenant' : user.is_staff ? 'staff' : null;
   return role ? { ...c!, role } : null;

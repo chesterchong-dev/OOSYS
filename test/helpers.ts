@@ -32,9 +32,16 @@ export async function boot() {
     }
   }
   const PASSWORD = 'a long password';
-  const owner = async (email: string, name = 'Olivia Owner') => {
+  const newOwner = async (email: string, name = 'Olivia Owner') => {
     const b = new Browser();
     assert.equal((await b.go('/signup', { name, email, phone: '', password: PASSWORD })).to, '/home');
+    return b;
+  };
+  /** An owner who can receive money. */
+  const owner = async (email: string, name?: string) => {
+    const b = await newOwner(email, name), { to } = await b.go('/payout', {});
+    if (to === '/practice-account') await b.go(to, {});
+    assert.equal((await b.go('/payout/done')).to, '/cases/new?ok=payout');
     return b;
   };
   const staff = async () => {
@@ -65,5 +72,5 @@ export async function boot() {
     return b.go((await b.go(r.to, { card })).to);
   };
   const payments = (id: string) => db.all('SELECT * FROM payments WHERE case_id = $1 ORDER BY seq', [id]);
-  return { ...db, Browser, PASSWORD, owner, staff, newCase, join, addCard, payments, stop };
+  return { ...db, Browser, PASSWORD, newOwner, owner, staff, newCase, join, addCard, payments, stop };
 }

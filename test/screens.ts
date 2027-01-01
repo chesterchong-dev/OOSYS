@@ -54,6 +54,7 @@ try {
   await owner.click('text=I own a property');
   await owner.fill('[name=name]', 'Olivia Lim'); await owner.fill('[name=email]', 'olivia@example.com'); await owner.fill('[name=password]', 'a long password');
   await owner.click('text=Make my account'); await shot(owner, '02-owner-empty');
+  await owner.click('main >> text=Receive money'); await shot(owner, '02b-receive-money'); await owner.click('text=Set up my account'); await owner.click('text=Open my practice account'); await owner.waitForSelector('text=You can now receive money');
   const makeCase = async (property: string, tenantName: string, mail: string, amount: string) => {
     await owner.goto(`${BASE}/cases/new`);
     await owner.fill('[name=property]', property); await owner.fill('[name=tenant_name]', tenantName); await owner.fill('[name=tenant_email]', mail); await owner.fill('[name=tenant_phone]', '012-345 6789');

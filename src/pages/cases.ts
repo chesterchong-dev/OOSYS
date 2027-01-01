@@ -3,6 +3,7 @@ import { config } from '../config.ts';
 import { cancelPayment, caseNo, payNow, resolveCheck } from '../billing.ts';
 import { addFile, caseFor, changeCase, createCase, endCase, inviteUrl, removeCard, resendLink, startCard, terms, type CaseInput } from '../cases.ts';
 import { all, one, pool, type Row } from '../db.ts';
+import { gateway } from '../gateway/index.ts';
 import { history } from '../notify.ts';
 import { html } from '../html.ts';
 import { FILE_TYPES, Problem, route, type Ctx, type Form } from '../http.ts';
@@ -30,7 +31,7 @@ route('GET', '/home', 'member', async (c) => {
     title: 'Home', user: u, here: '/home', query: c.query, body: html`
 ${rent.length > 0 && html`<section><h1>${mine.length || u.is_owner ? 'What I rent' : `Hello ${u.name}`}</h1>${rent.map((x) => caseRow(x, `Owner: ${x.owner_name}`))}</section>`}
 ${u.is_owner && html`<section><div class="head"><h1>My properties</h1>${mine.length > 0 && html`<a class="button" href="/cases/new">New case</a>`}</div>
-${mine.length === 0 ? html`<div class="card empty"><h2>Set up your first payment</h2><p>Fill in the tenant, the amount and the day. You get a link to send to your tenant.</p><a class="button" href="/cases/new">New case</a></div>`
+${mine.length === 0 ? html`<div class="card empty">${canReceive(c) ? html`<h2>Set up your first payment</h2><p>Fill in the tenant, the amount and the day. You get a link to send to your tenant.</p><p><a class="button" href="/cases/new">New case</a></p>` : html`<h2>First, choose where your rent goes</h2><p>Your tenants pay straight to you. Set up your account once, then make your first case.</p><p><a class="button" href="/payout">Receive money</a></p>`}</div>`
     : html`<div class="tiles">${tile('Paid this month', money(sums.got))}${tile('Due in the next 30 days', money(sums.soon))}${tile('Failed', money(sums.bad), sums.bad > 0 ? 'bad' : '')}</div>${mine.map((x) => caseRow(x, x.tenant_name))}`}</section>`}
 ${!u.is_owner && rent.length === 0 && html`<p class="card">There is nothing here yet. Open the link that your owner sent you.</p>`}`,
   });
@@ -52,7 +53,7 @@ function readCase(f: Form, owner: Row): CaseInput {
 const caseForm = (c: Ctx, k?: Row, form?: Form) => {
   const v = (name: string, other = '') => String(k?.[name] ?? other);
   return page({
-    title: k ? 'Change the case' : 'New case', user: c.user, here: k ? '' : '/cases/new', body: html`<form method="post" enctype="multipart/form-data" class="form" data-case><h1>${k ? 'Change the case' : 'New case'}</h1>
+    title: k ? 'Change the case' : 'New case', user: c.user, query: c.query, here: k ? '' : '/cases/new', body: html`<form method="post" enctype="multipart/form-data" class="form" data-case><h1>${k ? 'Change the case' : 'New case'}</h1>
 ${form && !form.ok && html`<p class="note bad" role="alert">Please look at the fields in red.</p>`}${formError(form)}
 <section class="card"><h2>Property and tenant</h2>${field('Property', 'property', { value: v('property'), form, placeholder: 'A-12-3, Residensi Mawar, Kuala Lumpur' })}
 <div class="pair">${field('Name of the tenant', 'tenant_name', { value: v('tenant_name'), form })}${field('Phone of the tenant', 'tenant_phone', { type: 'tel', value: v('tenant_phone'), form, optional: true, placeholder: '012-345 6789', hint: 'For sending the link by WhatsApp.' })}</div>
@@ -65,10 +66,12 @@ ${field('Email of the tenant', 'tenant_email', { type: 'email', value: v('tenant
 <p class="row"><button class="button">${k ? 'Save and make a new link' : 'Create the case and the link'}</button><a class="button quiet" href="${k ? `/cases/${k.id}` : '/home'}">Back</a></p></form>`,
   });
 };
+const canReceive = (c: Ctx) => c.user!.payout_ready && c.user!.payout_gateway === gateway.name;
 const owners = (c: Ctx) => { if (!c.user!.is_owner) throw new Problem(404, 'This page does not exist.'); };
-route('GET', '/cases/new', 'member', async (c) => { owners(c); return caseForm(c); });
+route('GET', '/cases/new', 'member', async (c) => { owners(c); return canReceive(c) ? caseForm(c) : { to: '/payout' }; });
 route('POST', '/cases/new', 'member', async (c) => {
   owners(c);
+  if (!canReceive(c)) return { to: '/payout' };
   const input = readCase(c.form, c.user!), file = await c.form.file('file');
   if (!c.form.ok) {
     if (file) c.form.fail('file', 'Please choose the file again.');
@@ -121,7 +124,7 @@ route('GET', '/cases/:id', 'member', async (c) => {
 <div class="row"><a class="button quiet" target="_blank" rel="noopener" href="https://wa.me/${waNumber(k.tenant_phone)}?text=${encodeURIComponent(message)}">Send by WhatsApp</a>
 ${config.smtpUrl && html`<form method="post" action="${at}/send"><button class="button quiet">Send the email again</button></form>`}${k.role === 'owner' && html`<a class="button quiet" href="${at}/edit">Change the case</a>`}</div></section>`
     : k.status === 'waiting' ? html`<section class="card strong"><h2>Your payment is not set up yet</h2><p>Add your payment details to finish.</p><a class="button" href="/invite/${k.link_token}">Continue</a></section>`
-      : k.role === 'tenant' && bad.length > 0 ? html`<section class="card alert"><h2>${money(bad.reduce((n, p) => n + p.amount, 0))} is not paid</h2><p>${bad[0].reason} ${k.card ? 'Pay now with the same card, or change the card first.' : 'Add a card, then pay.'}</p>
+      : k.role === 'tenant' && bad.length > 0 && k.owner_ready ? html`<section class="card alert"><h2>${money(bad.reduce((n, p) => n + p.amount, 0))} is not paid</h2><p>${bad[0].reason} ${k.card ? 'Pay now with the same card, or change the card first.' : 'Add a card, then pay.'}</p>
 <div class="row">${k.card && bad.slice().reverse().slice(0, 1).map((p) => html`<form method="post" action="${at}/payments/${p.id}/pay"><button class="button">Pay ${money(p.amount)} now</button></form>`)}<form method="post" action="${at}/card"><button class="button quiet">${k.card ? 'Change card' : 'Add a card'}</button></form></div></section>` : '';
 
   const rows = payments.map((p) => html`<li><div class="grow"><b>${showDay(p.due_on)}</b><span class="soft">${payLine(p)}</span></div><b>${money(p.amount)}</b>${payBadge(p.status)}
@@ -131,6 +134,7 @@ ${k.role === 'staff' && p.status === 'check' && html`<form method="post" action=
 
   return page({
     title: k.property, user: c.user, query: c.query, body: html`<div class="head"><div><p class="soft">${caseNo(k.number)}</p><h1>${k.property}</h1><p>${terms(k)}</p></div>${caseBadge(k.status)}</div>
+${!k.owner_ready && runs && html`<section class="card alert"><h2>${k.role === 'owner' ? 'You can not receive payments at the moment' : 'The owner can not receive payments at the moment'}</h2><p>${k.role === 'owner' ? 'All payments wait until you complete your details.' : k.role === 'tenant' ? 'Nothing is charged until this is solved. You do not need to do anything.' : 'All payments of this owner wait. The owner must complete their details.'}</p>${k.role === 'owner' && html`<p><a class="button" href="/payout">Complete my details</a></p>`}</section>`}
 <div class="two"><div>${top}
 <section class="card"><h2>Payments</h2>${payments.length ? html`<ul class="list">${rows}</ul>` : html`<p class="soft">The payments appear here when the tenant has added a card.</p>`}</section>
 <section class="card"><h2>Files</h2>${files.length ? html`<ul class="list">${files.map((f) => html`<li><div class="grow"><a href="/files/${f.id}"><b>${f.name}</b></a><span class="soft">${f.by_name}, ${showDay(dayOf(f.created_at))}, ${f.size < 1e6 ? `${Math.ceil(f.size / 1000)} KB` : `${(f.size / 1e6).toFixed(1)} MB`}</span></div>${f.uploaded_by === c.user!.id && ask('Remove', 'The file is deleted for everybody.', `/files/${f.id}/remove`, 'Remove this file')}</li>`)}</ul>` : html`<p class="soft">No files yet. Add the tenant agreement or other papers. The owner, the tenant and our staff can see them.</p>`}
@@ -152,7 +156,7 @@ route('POST', '/cases/:id/send', 'member', async (c) => {
 route('POST', '/cases/:id/end', 'member', async (c) => { const k = await open(c, 'owner', 'staff'); return { to: `/cases/${k.id}${await endCase(k.id, c.user!) ? '?ok=ended' : ''}` }; });
 route('POST', '/cases/:id/card', 'member', async (c) => {
   const k = await open(c, 'tenant');
-  return { to: k.status === 'active' ? await startCard(k, c.user!) : `/cases/${k.id}` };
+  return { to: k.status === 'active' && k.owner_ready ? await startCard(k, c.user!) : `/cases/${k.id}` };
 });
 route('POST', '/cases/:id/card/remove', 'member', async (c) => { const k = await open(c, 'tenant'); await removeCard(k, c.user!); return { to: `/cases/${k.id}?ok=nocard` }; });
 const uuid = (v: string) => { if (!/^[0-9a-f-]{36}$/.test(v)) throw new Problem(404, 'This does not exist.'); return v; };

@@ -20,7 +20,7 @@ export function receiptPdf(r: Receipt): Promise<Buffer> {
     font('').fillColor('#6b6f78').fontSize(11).text('Amount paid', 76, 182);
     font('', true).fillColor('#17181c').fontSize(26).text(r.amount, 76, 202);
     let y = 276;
-    for (const [label, value] of [['Received from', r.tenant], ['For the owner', r.owner], ['Property', r.property], ['Payment for', r.payFor],
+    for (const [label, value] of [['Received from', r.tenant], ['Paid to', r.owner], ['Property', r.property], ['Payment for', r.payFor],
       ['Due date', r.due], ['Case', r.caseNo], ['Paid with', r.method], ['Payment reference', r.ref]]) {
       font('').fontSize(11).fillColor('#6b6f78').text(label, 56, y, { width: 140 });
       font(value).fontSize(11).fillColor('#17181c').text(value, 206, y, { width: W - 150 });
@@ -28,8 +28,9 @@ export function receiptPdf(r: Receipt): Promise<Buffer> {
       doc.moveTo(56, y - 4).lineTo(56 + W, y - 4).lineWidth(0.5).strokeColor('#e2e4e8').stroke();
       y += 4;
     }
-    font('').fontSize(9.5).fillColor('#6b6f78').text('This receipt was made by the computer. No signature is needed.', 56, y + 14, { width: W });
-    if (noRealMoney) font('', true).fontSize(12).fillColor('#b42318').text('PRACTICE RECEIPT. No real money was paid.', 56, y + 36, { width: W });
+    const foot = `The payment went straight to ${r.owner}. This receipt was made by ${config.companyName} for the owner. No signature is needed.`;
+    font(foot).fontSize(9.5).fillColor('#6b6f78').text(foot, 56, y + 14, { width: W });
+    if (noRealMoney) font('', true).fontSize(12).fillColor('#b42318').text('PRACTICE RECEIPT. No real money was paid.', 56, y + 50, { width: W });
     doc.end();
   });
 }
